@@ -10,14 +10,21 @@ import java.util.List;
 @Repository
 public interface LegalCaseRepository extends JpaRepository<LegalCase, Long> {
 
-    // ✅ Return ONLY valid (non-null) predictions
+    // Cases by a specific user
+    List<LegalCase> findByUserIdOrderBySubmittedAtDesc(Long userId);
+
+    // Pending cases (for judge dashboard)
+    List<LegalCase> findByStatusOrderBySubmittedAtDesc(LegalCase.CaseStatus status);
+
+    // All valid predictions (non-null outcome)
     @Query("""
-        SELECT l FROM LegalCase l
-        WHERE l.outcome IS NOT NULL
-          AND l.confidence IS NOT NULL
-          AND l.judgmentType IS NOT NULL
-          AND l.caseDuration IS NOT NULL
-          AND l.predictionSource IS NOT NULL
-    """)
+                SELECT l FROM LegalCase l
+                WHERE l.outcome IS NOT NULL
+                  AND l.confidence IS NOT NULL
+                  AND l.judgmentType IS NOT NULL
+                  AND l.caseDuration IS NOT NULL
+                  AND l.predictionSource IS NOT NULL
+                ORDER BY l.submittedAt DESC
+            """)
     List<LegalCase> findValidCases();
 }
