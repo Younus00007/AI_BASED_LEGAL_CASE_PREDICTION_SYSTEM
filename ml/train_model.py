@@ -1,180 +1,241 @@
-# =========================
-# 1. Imports
-# =========================
+# =============================================================
+# train_model.py
+# Train the OUTCOME prediction model (Win / Lose)
+# =============================================================
+
 import os
+import sys
 import re
 import pandas as pd
+import numpy as np
 import nltk
+import joblib
 
 from nltk.corpus import stopwords
 from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import train_test_split, StratifiedKFold, cross_val_score
 from sklearn.linear_model import LogisticRegression
-from sklearn.preprocessing import LabelEncoder
-from sklearn.metrics import accuracy_score, classification_report, confusion_matrix
 from sklearn.svm import LinearSVC
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.preprocessing import LabelEncoder
+from sklearn.metrics import (
+    accuracy_score,
+    classification_report,
+    confusion_matrix,
+    f1_score,
+)
 
-import joblib
+# Download NLTK resources
+nltk.download("stopwords", quiet=True)
 
-# Download stopwords (only first time it downloads)
-nltk.download("stopwords")
+# =============================================================
+# Paths
+# =============================================================
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DATA_PATH = os.path.join(BASE_DIR, "data", "processed", "final_ml_dataset.csv")
+MODEL_DIR = os.path.join(BASE_DIR, "outputs", "models")
 
-# =========================
-# 2. Text Cleaning Function
-# =========================
+# =============================================================
+# Text Cleaning
+# =============================================================
 stop_words = set(stopwords.words("english"))
 
+# Add legal-specific stop words that don't help classification
+legal_stopwords = {
+    "court", "honourable", "hon", "justice", "bench", "shri",
+    "smt", "versus", "appellant", "respondent", "petitioner",
+    "page", "date", "judgment", "order", "para", "paragraph",
+    "supreme", "india", "high", "learned", "counsel", "advocate",
+}
+stop_words.update(legal_stopwords)
+
+
 def clean_text(text):
+    """Clean and preprocess text for ML training."""
     if pd.isna(text):
         return ""
 
     text = str(text).lower()
 
-    # remove URLs
+    # Remove URLs
     text = re.sub(r"http\S+", " ", text)
 
-    # remove page references
+    # Remove page references
     text = re.sub(r"page\s+\d+\s+of\s+\d+", " ", text)
 
-    # remove common boilerplate
-    remove_phrases = [
-        "supreme court of india",
-        "date of judgment",
-        "citation"
-    ]
-    for phrase in remove_phrases:
-        text = text.replace(phrase, " ")
+    # Remove case citations like "(2005) 3 SCC 241"
+    text = re.sub(r"\(\d{4}\)\s*\d+\s*[a-z]+\s*\d+", " ", text)
 
-    # keep only alphabets
+    # Remove section references for a cleaner general text
+    # (but keep the surrounding context)
+    text = re.sub(r"section\s+\d+[a-z]?", "section", text)
+
+    # Keep only alphabets
     text = re.sub(r"[^a-z\s]", " ", text)
 
-    # remove extra spaces
+    # Remove extra spaces
     text = re.sub(r"\s+", " ", text).strip()
 
-    # remove stopwords
+    # Remove stopwords
     text = " ".join(word for word in text.split() if word not in stop_words)
 
     return text
 
 
-# =========================
-# 3. Load Dataset (FIXED PATH)
-# =========================
-DATA_PATH = "data/processed/final_ml_dataset.csv"
+# =============================================================
+# Main Training Pipeline
+# =============================================================
 
-if not os.path.exists(DATA_PATH):
-    raise FileNotFoundError(
-        f"Dataset not found at: {DATA_PATH}\n"
-        f"Make sure the file exists inside data/processed/"
+def train():
+    print("=" * 60)
+    print("OUTCOME PREDICTION MODEL TRAINING")
+    print("=" * 60)
+
+    # --- Load Data ---
+    if not os.path.exists(DATA_PATH):
+        raise FileNotFoundError(
+            f"Dataset not found at: {DATA_PATH}\n"
+            f"Run 'python -m ml.final_dataset' first."
+        )
+
+    df = pd.read_csv(DATA_PATH)
+    print(f"\nDataset loaded: {len(df)} samples")
+
+    # --- Check required columns ---
+    for col in ["case_description", "outcome"]:
+        if col not in df.columns:
+            raise ValueError(f"Missing column '{col}'. Found: {df.columns.tolist()}")
+
+    # --- Clean text ---
+    print("Preprocessing text...")
+    df["clean_text"] = df["case_description"].apply(clean_text)
+
+    # Remove empty rows after cleaning
+    df = df[df["clean_text"].str.len() > 50].reset_index(drop=True)
+    print(f"After filtering: {len(df)} samples")
+
+    # --- Encode Labels ---
+    le = LabelEncoder()
+    df["outcome_label"] = le.fit_transform(df["outcome"])
+    print(f"Classes: {le.classes_}")
+    print(f"Distribution:\n{df['outcome'].value_counts().to_string()}\n")
+
+    # --- TF-IDF Feature Extraction ---
+    tfidf = TfidfVectorizer(
+        max_features=10000,
+        ngram_range=(1, 2),
+        sublinear_tf=True,       # Apply log normalization
+        min_df=2,                # Ignore terms in < 2 docs
+        max_df=0.95,             # Ignore terms in > 95% of docs
     )
 
-df = pd.read_csv(DATA_PATH)
+    X = tfidf.fit_transform(df["clean_text"])
+    y = df["outcome_label"]
 
-# Check required columns
-required_cols = ["case_description", "outcome"]
-for col in required_cols:
-    if col not in df.columns:
-        raise ValueError(f"Missing column '{col}' in dataset. Found columns: {df.columns.tolist()}")
+    print(f"TF-IDF matrix shape: {X.shape}")
 
-# =========================
-# 4. Apply NLP preprocessing
-# =========================
-df["clean_text"] = df["case_description"].apply(clean_text)
+    # --- Train-Test Split ---
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y,
+        test_size=0.2,
+        random_state=42,
+        stratify=y,
+    )
 
-# =========================
-# 5. Encode Labels
-# =========================
-le = LabelEncoder()
-df["outcome_label"] = le.fit_transform(df["outcome"])
+    # --- Cross-Validation with Multiple Models ---
+    cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
 
-# =========================
-# 6. Feature Extraction (TF-IDF)
-# =========================
-tfidf = TfidfVectorizer(
-    max_features=5000,
-    ngram_range=(1, 2)
-)
+    models = {
+        "Logistic Regression": LogisticRegression(
+            max_iter=2000,
+            class_weight="balanced",
+            C=1.0,
+            solver="lbfgs",
+        ),
+        "LinearSVC": LinearSVC(
+            class_weight="balanced",
+            max_iter=3000,
+            C=1.0,
+        ),
+        "Random Forest": RandomForestClassifier(
+            n_estimators=200,
+            class_weight="balanced",
+            random_state=42,
+            n_jobs=-1,
+        ),
+    }
 
-X = tfidf.fit_transform(df["clean_text"])
-y = df["outcome_label"]
+    print("\n--- Cross-Validation Results (5-fold) ---")
+    best_model_name = None
+    best_cv_score = 0
+    best_model = None
 
-# =========================
-# 7. Train-Test Split
-# =========================
-X_train, X_test, y_train, y_test = train_test_split(
-    X,
-    y,
-    test_size=0.2,
-    random_state=42,
-    stratify=y
-)
+    for name, model in models.items():
+        scores = cross_val_score(model, X_train, y_train, cv=cv, scoring="f1_macro")
+        mean_score = scores.mean()
+        print(f"  {name}: F1={mean_score:.4f} (±{scores.std():.4f})")
 
-# =========================
-# 8. Logistic Regression Model
-# =========================
-log_model = LogisticRegression(
-    max_iter=1000,
-    class_weight="balanced"
-)
+        if mean_score > best_cv_score:
+            best_cv_score = mean_score
+            best_model_name = name
+            best_model = model
 
-log_model.fit(X_train, y_train)
-log_pred = log_model.predict(X_test)
+    print(f"\n✅ Best model: {best_model_name} (F1={best_cv_score:.4f})")
 
-print("\n========== LOGISTIC REGRESSION RESULTS ==========")
-print("Accuracy:", accuracy_score(y_test, log_pred))
-print(classification_report(y_test, log_pred, zero_division=0))
-print("Confusion Matrix:\n", confusion_matrix(y_test, log_pred))
+    # --- Train Best Model on Full Training Data ---
+    best_model.fit(X_train, y_train)
+    y_pred = best_model.predict(X_test)
 
-# =========================
-# 9. SVM Model (FINAL MODEL)
-# =========================
-svm_model = LinearSVC(class_weight="balanced")
+    print(f"\n--- Test Set Results ({best_model_name}) ---")
+    print(f"Accuracy:  {accuracy_score(y_test, y_pred):.4f}")
+    print(f"F1 Macro:  {f1_score(y_test, y_pred, average='macro'):.4f}")
+    print(f"\nClassification Report:")
+    print(classification_report(y_test, y_pred, target_names=le.classes_, zero_division=0))
+    print(f"Confusion Matrix:\n{confusion_matrix(y_test, y_pred)}")
 
-svm_model.fit(X_train, y_train)
-svm_pred = svm_model.predict(X_test)
+    # --- Also train Logistic Regression for probability/confidence ---
+    lr_model = LogisticRegression(
+        max_iter=2000,
+        class_weight="balanced",
+        C=1.0,
+        solver="lbfgs",
+    )
+    lr_model.fit(X_train, y_train)
 
-print("\n========== SVM RESULTS ==========")
-print("Accuracy:", accuracy_score(y_test, svm_pred))
-print(classification_report(y_test, svm_pred, zero_division=0))
-print("Confusion Matrix:\n", confusion_matrix(y_test, svm_pred))
+    # --- Sample Prediction ---
+    sample_text = """
+    The appeal is allowed and the judgment of the High Court
+    is set aside. The respondent is acquitted of all charges.
+    """
+    sample_clean = clean_text(sample_text)
+    sample_vec = tfidf.transform([sample_clean])
 
-# =========================
-# 10. Sample Prediction Demo
-# =========================
-sample_text = """
-The appeal is allowed and the judgment of the High Court
-is set aside. The respondent is acquitted of all charges.
-"""
+    if hasattr(best_model, "predict"):
+        sample_pred = best_model.predict(sample_vec)[0]
+        predicted_label = le.inverse_transform([sample_pred])[0]
 
-sample_text_clean = clean_text(sample_text)
-sample_vector = tfidf.transform([sample_text_clean])
+        # Use LR for confidence
+        lr_prob = lr_model.predict_proba(sample_vec)[0]
+        confidence = max(lr_prob) * 100
 
-sample_prediction = svm_model.predict(sample_vector)[0]
-predicted_label_name = le.inverse_transform([sample_prediction])[0]
+        print(f"\n--- Sample Prediction ---")
+        print(f"Predicted Outcome: {predicted_label}")
+        print(f"Confidence: {confidence:.2f}%")
 
-print("\n========== SAMPLE PREDICTION ==========")
-print("Predicted Outcome:", predicted_label_name)
+    # --- Save Models ---
+    os.makedirs(MODEL_DIR, exist_ok=True)
 
-# =========================
-# 11. Confidence (Using Logistic Regression Probabilities)
-# =========================
-log_prob = log_model.predict_proba(sample_vector)[0]
-confidence = max(log_prob) * 100
+    joblib.dump(best_model, os.path.join(MODEL_DIR, "svm_model.pkl"))
+    joblib.dump(lr_model, os.path.join(MODEL_DIR, "lr_model.pkl"))
+    joblib.dump(tfidf, os.path.join(MODEL_DIR, "tfidf.pkl"))
+    joblib.dump(le, os.path.join(MODEL_DIR, "label_encoder.pkl"))
 
-print("\n========== FINAL SYSTEM OUTPUT ==========")
-print("Predicted Outcome:", predicted_label_name)
-print("Prediction Confidence: {:.2f}%".format(confidence))
+    print(f"\n✅ Models saved to {MODEL_DIR}/")
+    print("   - svm_model.pkl  (best outcome model)")
+    print("   - lr_model.pkl   (for confidence scores)")
+    print("   - tfidf.pkl      (vectorizer)")
+    print("   - label_encoder.pkl")
 
-# =========================
-# 12. Save Model + Vectorizer + Label Encoder
-# =========================
-os.makedirs("outputs/models", exist_ok=True)
 
-joblib.dump(svm_model, "outputs/models/svm_model.pkl")
-joblib.dump(tfidf, "outputs/models/tfidf.pkl")
-joblib.dump(le, "outputs/models/label_encoder.pkl")
-
-print("\n✅ Saved files:")
-print(" - outputs/models/svm_model.pkl")
-print(" - outputs/models/tfidf.pkl")
-print(" - outputs/models/label_encoder.pkl")
+if __name__ == "__main__":
+    train()

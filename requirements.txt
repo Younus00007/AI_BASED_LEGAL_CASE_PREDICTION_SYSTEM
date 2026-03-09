@@ -8,3 +8,10 @@ seaborn
 torch
 transformers
 flask
+fastapi
+uvicorn
+python-dotenv
+langchain-google-genai
+joblib
+pdfplumber
+scipy

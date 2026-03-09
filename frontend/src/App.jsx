@@ -1,28 +1,51 @@
 import { useState, useEffect } from "react";
-import ToggleSwitch from "./components/ToggleSwitch";
 import "./App.css";
 
+// =============================================
+// Confidence Ring Component
+// =============================================
+function ConfidenceRing({ value, isWin }) {
+  const numVal = parseFloat(value) || 0;
+  const radius = 30;
+  const circumference = 2 * Math.PI * radius;
+  const offset = circumference - (numVal / 100) * circumference;
+
+  return (
+    <div className="confidence-ring">
+      <svg viewBox="0 0 72 72">
+        <circle className="ring-bg" cx="36" cy="36" r={radius} />
+        <circle
+          className="ring-fill"
+          cx="36"
+          cy="36"
+          r={radius}
+          strokeDasharray={circumference}
+          strokeDashoffset={offset}
+        />
+      </svg>
+      <div className="confidence-number">{Math.round(numVal)}%</div>
+    </div>
+  );
+}
+
+// =============================================
+// Main App
+// =============================================
 export default function App() {
   const [mode, setMode] = useState("ml");
   const [text, setText] = useState("");
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-
-  // Tabs
   const [activeTab, setActiveTab] = useState("predict");
-
-  // History
   const [sessionHistory, setSessionHistory] = useState([]);
   const [dbHistory, setDbHistory] = useState([]);
 
-  // Clear result on mode switch
   useEffect(() => {
     setResult(null);
     setError("");
   }, [mode]);
 
-  // Load DB history
   useEffect(() => {
     fetchDbHistory();
   }, []);
@@ -32,35 +55,20 @@ export default function App() {
       const res = await fetch("http://localhost:8081/api/cases");
       const data = await res.json();
       setDbHistory(data.reverse());
-    } catch (err) {
-      console.error("Failed to fetch DB history");
+    } catch {
+      // DB might not be running
     }
   };
 
-  // Normalize prediction
-  const normalizeForBackend = (data) => {
-    if (data.mode === "ML") {
-      return {
-        outcome: data.outcome.prediction,
-        confidence: data.outcome.confidence,
-        judgmentType: data.judgment_type,
-        caseDuration: data.estimated_case_duration,
-        legalReasoning: data.legal_reasoning || "",
-        predictionSource: "ML",
-      };
-    }
+  const normalizeForBackend = (data) => ({
+    outcome: data.outcome.prediction,
+    confidence: data.outcome.confidence,
+    judgmentType: data.judgment_type,
+    caseDuration: data.estimated_case_duration,
+    legalReasoning: data.legal_reasoning || "",
+    predictionSource: data.mode === "ML" ? "ML" : "GEN_AI",
+  });
 
-    return {
-      outcome: data.predicted_outcome,
-      confidence: data.prediction_confidence,
-      judgmentType: data.judgment_type,
-      caseDuration: data.estimated_case_duration,
-      legalReasoning: data.legal_reasoning,
-      predictionSource: "GEN_AI",
-    };
-  };
-
-  // Save to backend
   const savePrediction = async (payload) => {
     try {
       await fetch("http://localhost:8081/api/cases", {
@@ -68,15 +76,14 @@ export default function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-    } catch (err) {
-      console.error("Failed to save prediction");
+    } catch {
+      // silent
     }
   };
 
-  // Submit handler
   const handleSubmit = async () => {
     if (!text.trim()) {
-      setError("Please enter a case description.");
+      setError("Please enter a case description to analyze.");
       return;
     }
 
@@ -102,142 +109,303 @@ export default function App() {
       setResult(data);
 
       const normalized = normalizeForBackend(data);
-
-      // Save to DB
       await savePrediction(normalized);
 
-      // Save to session history (FULL DATA)
       setSessionHistory((prev) => [
-        {
-          id: Date.now(),
-          ...normalized,
-        },
+        { id: Date.now(), ...normalized },
         ...prev,
       ]);
 
       fetchDbHistory();
     } catch {
-      setError("Prediction failed. Please try again.");
+      setError("Prediction failed. Make sure the backend server is running.");
     } finally {
       setLoading(false);
     }
   };
 
-  return (
-    <div className={`app ${mode}`}>
-      <div className="glass">
-        <h1>AI Legal Case Prediction</h1>
+  const getConfidenceNum = (conf) => parseFloat(String(conf).replace("%", "")) || 0;
 
-        {/* Tabs */}
-        <div className="tabs">
-          <button
-            className={activeTab === "predict" ? "active" : ""}
-            onClick={() => setActiveTab("predict")}
-          >
-            Predict
-          </button>
-          <button
-            className={activeTab === "history" ? "active" : ""}
-            onClick={() => setActiveTab("history")}
-          >
-            History
-          </button>
+  return (
+    <div className="app-wrapper">
+      {/* Floating Particles */}
+      <div className="particles">
+        {[...Array(8)].map((_, i) => (
+          <div key={i} className="particle" />
+        ))}
+      </div>
+
+      {/* ===== NAVBAR ===== */}
+      <nav className="navbar">
+        <div className="brand">
+          <span className="brand-icon">⚖️</span>
+          <div>
+            <h1>YUKTI</h1>
+            <div className="brand-subtitle">AI Legal Case Prediction</div>
+          </div>
         </div>
 
-        {/* ================= PREDICT ================= */}
+        <div className="nav-tabs">
+          <button
+            className={`nav-tab ${activeTab === "predict" ? "active" : ""}`}
+            onClick={() => setActiveTab("predict")}
+          >
+            ⚡ Predict
+          </button>
+          <button
+            className={`nav-tab ${activeTab === "history" ? "active" : ""}`}
+            onClick={() => setActiveTab("history")}
+          >
+            📜 History
+          </button>
+        </div>
+      </nav>
+
+      {/* ===== MAIN CONTENT ===== */}
+      <main className="main-content">
+        {/* ===== PREDICT TAB ===== */}
         {activeTab === "predict" && (
           <>
-            <ToggleSwitch mode={mode} setMode={setMode} />
+            {/* Mode Toggle */}
+            <div className="mode-section">
+              <span className={`mode-label ${mode === "ml" ? "ml-active" : "inactive"}`}>
+                ML Engine
+              </span>
+              <div
+                className={`toggle-track ${mode}`}
+                onClick={() => setMode(mode === "ml" ? "genai" : "ml")}
+              >
+                <div className={`toggle-thumb ${mode}`} />
+              </div>
+              <span className={`mode-label ${mode === "genai" ? "genai-active" : "inactive"}`}>
+                Gen AI
+              </span>
+            </div>
 
-            <textarea
-              placeholder="Enter case description..."
-              value={text}
-              onChange={(e) => setText(e.target.value)}
+            {/* Input */}
+            <div className="input-section">
+              <div className="input-label">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                  <polyline points="14 2 14 8 20 8" />
+                  <line x1="16" y1="13" x2="8" y2="13" />
+                  <line x1="16" y1="17" x2="8" y2="17" />
+                  <polyline points="10 9 9 9 8 9" />
+                </svg>
+                Case Description
+              </div>
+              <textarea
+                className="case-textarea"
+                placeholder="Paste or type your legal case description here... Include details about the parties, facts, charges, and any relevant legal provisions for the most accurate prediction."
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                disabled={loading}
+              />
+              <span className="char-count">{text.length} characters</span>
+            </div>
+
+            {/* Predict Button */}
+            <button
+              className="predict-btn"
+              onClick={handleSubmit}
               disabled={loading}
-            />
-
-            <button onClick={handleSubmit} disabled={loading}>
-              {loading ? "Analyzing..." : "Predict"}
+            >
+              <span className="btn-content">
+                {loading ? (
+                  "⏳ Analyzing..."
+                ) : (
+                  <>⚖️ Analyze Case</>
+                )}
+              </span>
             </button>
 
+            {/* Loading */}
             {loading && (
-              <div className="spinner">
-                <div className="loader"></div>
-                <p>Analyzing case, please wait...</p>
+              <div className="loading-overlay">
+                <div className="scale-loader">
+                  <div className="scale-bar" />
+                  <div className="scale-bar" />
+                  <div className="scale-bar" />
+                  <div className="scale-bar" />
+                  <div className="scale-bar" />
+                </div>
+                <span className="loading-text">
+                  {mode === "ml"
+                    ? "Running ML models on your case..."
+                    : "AI is analyzing legal precedents..."
+                  }
+                </span>
               </div>
             )}
 
-            {error && <div className="toast error">{error}</div>}
+            {/* Error */}
+            {error && <div className="error-toast">⚠️ {error}</div>}
 
+            {/* ===== RESULTS ===== */}
             {!loading && result && (
-              <div className="result">
-                <h3>Prediction Result</h3>
+              <div className="result-section">
+                {/* Header */}
+                <div className="result-header">
+                  <h3>📋 Analysis Report</h3>
+                  <span className={`result-mode-badge ${result.mode === "ML" ? "ml" : "genai"}`}>
+                    {result.mode === "ML" ? "Machine Learning" : "Generative AI"}
+                  </span>
+                </div>
 
-                {result.mode === "ML" && (
-                  <>
-                    <p><b>Outcome:</b> {result.outcome.prediction}</p>
-                    <p><b>Confidence:</b> {result.outcome.confidence}</p>
-                    <p><b>Judgment Type:</b> {result.judgment_type}</p>
-                    <p><b>Case Duration:</b> {result.estimated_case_duration}</p>
-                    {result.legal_reasoning && (
-                      <p><b>Legal Reasoning:</b> {result.legal_reasoning}</p>
-                    )}
-                  </>
+                {/* Outcome Hero */}
+                <div className={`outcome-hero ${result.outcome.prediction === "Win" ? "win" : "lose"}`}>
+                  <div className="outcome-icon">
+                    {result.outcome.prediction === "Win" ? "✅" : "❌"}
+                  </div>
+                  <div className="outcome-details">
+                    <div className="outcome-label">Predicted Outcome</div>
+                    <div className="outcome-value">
+                      {result.outcome.prediction === "Win"
+                        ? "Case Likely to Succeed"
+                        : "Case Likely to Fail"
+                      }
+                    </div>
+                  </div>
+                  <div className="confidence-section">
+                    <ConfidenceRing
+                      value={getConfidenceNum(result.outcome.confidence)}
+                      isWin={result.outcome.prediction === "Win"}
+                    />
+                  </div>
+                </div>
+
+                {/* Detail Cards */}
+                <div className="details-grid">
+                  <div className="detail-card">
+                    <div className="detail-icon">🔨</div>
+                    <div className="detail-label">Judgment Type</div>
+                    <div className="detail-value">{result.judgment_type}</div>
+                  </div>
+
+                  <div className="detail-card">
+                    <div className="detail-icon">⏱️</div>
+                    <div className="detail-label">Estimated Duration</div>
+                    <div className="detail-value">{result.estimated_case_duration}</div>
+                  </div>
+
+                  <div className="detail-card">
+                    <div className="detail-icon">📊</div>
+                    <div className="detail-label">Confidence</div>
+                    <div className="detail-value">{result.outcome.confidence}</div>
+                  </div>
+                </div>
+
+                {/* Legal Reasoning */}
+                {result.legal_reasoning && (
+                  <div className="reasoning-card">
+                    <div className="detail-icon">📝</div>
+                    <div className="detail-label">Legal Reasoning</div>
+                    <div className="reasoning-text">
+                      {result.legal_reasoning}
+                    </div>
+                  </div>
                 )}
 
-                {result.mode === "GenAI" && (
-                  <>
-                    <p><b>Outcome:</b> {result.predicted_outcome}</p>
-                    <p><b>Confidence:</b> {result.prediction_confidence}</p>
-                    <p><b>Judgment Type:</b> {result.judgment_type}</p>
-                    <p><b>Case Duration:</b> {result.estimated_case_duration}</p>
-                    <p><b>Legal Reasoning:</b> {result.legal_reasoning}</p>
-                    <p><b>Relevant Laws:</b> {result.relevant_laws}</p>
-                  </>
+                {/* Relevant Laws (GenAI only) */}
+                {result.relevant_laws && (
+                  <div className="laws-card">
+                    <div className="detail-icon">📖</div>
+                    <div className="detail-label">Relevant Laws</div>
+                    <div className="detail-value">{result.relevant_laws}</div>
+                  </div>
                 )}
               </div>
             )}
           </>
         )}
 
-        {/* ================= HISTORY ================= */}
+        {/* ===== HISTORY TAB ===== */}
         {activeTab === "history" && (
-          <div className="history">
-
+          <div className="history-section">
+            {/* Session History */}
             {sessionHistory.length > 0 && (
-              <>
-                <h3>🕒 Current Session</h3>
+              <div className="history-group">
+                <div className="history-group-title">
+                  🕒 Current Session
+                </div>
                 {sessionHistory.map((item) => (
-                  <div key={item.id} className="history-item">
-                    <p><b>Source:</b> {item.predictionSource}</p>
-                    <p><b>Outcome:</b> {item.outcome}</p>
-                    <p><b>Confidence:</b> {item.confidence}</p>
-                    <p><b>Judgment Type:</b> {item.judgmentType}</p>
-                    <p><b>Case Duration:</b> {item.caseDuration}</p>
-                    {item.legalReasoning && (
-                      <p><b>Legal Reasoning:</b> {item.legalReasoning}</p>
-                    )}
+                  <div key={item.id} className="history-card">
+                    <div className="history-card-header">
+                      <span className={`history-outcome ${item.outcome?.toLowerCase()}`}>
+                        {item.outcome === "Win" ? "✅" : "❌"} {item.outcome}
+                      </span>
+                      <span className={`history-source-badge ${item.predictionSource === "ML" ? "ml" : "genai"}`}>
+                        {item.predictionSource}
+                      </span>
+                    </div>
+                    <div className="history-details">
+                      <div className="history-detail">
+                        <span>Confidence</span>
+                        {item.confidence}
+                      </div>
+                      <div className="history-detail">
+                        <span>Judgment</span>
+                        {item.judgmentType}
+                      </div>
+                      <div className="history-detail">
+                        <span>Duration</span>
+                        {item.caseDuration}
+                      </div>
+                    </div>
                   </div>
                 ))}
-              </>
+              </div>
             )}
 
-            <h3>📦 Saved History</h3>
-            {dbHistory.map((item) => (
-              <div key={item.id} className="history-item">
-                <p><b>Source:</b> {item.predictionSource}</p>
-                <p><b>Outcome:</b> {item.outcome}</p>
-                <p><b>Confidence:</b> {item.confidence}</p>
-                <p><b>Judgment Type:</b> {item.judgmentType}</p>
-                <p><b>Case Duration:</b> {item.caseDuration}</p>
-                {item.legalReasoning && (
-                  <p><b>Legal Reasoning:</b> {item.legalReasoning}</p>
-                )}
+            {/* DB History */}
+            <div className="history-group">
+              <div className="history-group-title">
+                📦 Saved Predictions
               </div>
-            ))}
+              {dbHistory.length === 0 && sessionHistory.length === 0 && (
+                <div className="empty-history">
+                  <div className="empty-icon">📂</div>
+                  <p>No predictions yet. Start analyzing cases!</p>
+                </div>
+              )}
+              {dbHistory.map((item) => (
+                <div key={item.id} className="history-card">
+                  <div className="history-card-header">
+                    <span className={`history-outcome ${item.outcome?.toLowerCase()}`}>
+                      {item.outcome === "Win" ? "✅" : "❌"} {item.outcome}
+                    </span>
+                    <span className={`history-source-badge ${item.predictionSource === "ML" ? "ml" : "genai"}`}>
+                      {item.predictionSource}
+                    </span>
+                  </div>
+                  <div className="history-details">
+                    <div className="history-detail">
+                      <span>Confidence</span>
+                      {item.confidence}
+                    </div>
+                    <div className="history-detail">
+                      <span>Judgment</span>
+                      {item.judgmentType}
+                    </div>
+                    <div className="history-detail">
+                      <span>Duration</span>
+                      {item.caseDuration}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         )}
-      </div>
+      </main>
+
+      {/* ===== FOOTER ===== */}
+      <footer className="app-footer">
+        <p>
+          <span className="gold">YUKTI</span> — AI Legal Case Prediction System
+          &nbsp;•&nbsp; Powered by ML & Generative AI
+        </p>
+      </footer>
     </div>
   );
 }
